@@ -1,6 +1,6 @@
 [project]
 name = "eyescroll"
-version = "0.1.0"
+version = "0.1.1"
 description = "Scroll by looking at the top or bottom of the page (macOS, webcam eye tracking)"
 authors = [
     { name = "kaikino", email = "kinoshita.n.kai@gmail.com" }
@@ -13,6 +13,7 @@ dependencies = [
     "pyobjc-framework-avfoundation>=13.1",
     "pyobjc-framework-cocoa>=13.1",
     "pyobjc-framework-quartz>=13.1",
+    "pyobjc-framework-servicemanagement>=13.1",
 ]
 
 [project.scripts]

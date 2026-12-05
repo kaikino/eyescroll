@@ -34,9 +34,11 @@ start goes in three steps:
   scrolls and the menu says so. After an update macOS wants this switched off
   and on again, because the app is not signed with a developer certificate.
 
-To have it start with the Mac, add it under System Settings > General > Login
-Items. If something does not work, the menu-bar eye says why, and
-`~/Library/Logs/eyescroll.log` has the details.
+To have it start with the Mac, choose **Open at login** in the menu-bar eye's
+menu (or run `/Applications/Eyescroll.app/Contents/MacOS/eyescroll
+--open-at-login on`). macOS lists it under System Settings > General > Login
+Items, where it can be removed again. If something does not work, the menu-bar
+eye says why, and `~/Library/Logs/eyescroll.log` has the details.
 
 Remove it with `brew uninstall --cask eyescroll` (add `--zap` to delete the
 calibration and settings too).
@@ -74,6 +76,7 @@ macOS 26, a blurred panel on older systems).
 | ⌥⇧R | re-centre: look at the dot in the middle of the screen for a second |
 | ⌥⇧C | calibrate again |
 | ⌥⇧G | show / hide the overlay |
+| ⌥⇧E | stop Eyescroll altogether, or start it again |
 
 Option-Shift plus a letter: thumb and little finger of the left hand, and it
 stays clear of the window managers (Option, Control-Option) and of app
@@ -84,7 +87,7 @@ To change a shortcut, edit `keys` in
 `~/Library/Application Support/eyescroll/settings.json` and restart:
 
 ```json
-"keys": { "toggle": "option+shift+s", "recentre": "ctrl+option+r", "calibrate": "f6", "overlay": "" }
+"keys": { "toggle": "option+shift+s", "recentre": "ctrl+option+r", "calibrate": "f6", "overlay": "", "stop": "option+shift+e" }
 ```
 
 Modifiers are `ctrl`, `option`, `shift`, `cmd`; keys are letters, digits,
@@ -96,8 +99,18 @@ string switches that shortcut off.
 - It holds off while you move the mouse, type or scroll by hand, and stops when
   you look away from the screen. The camera switches off while the screen is
   locked or asleep.
+- It pauses when your face leaves the camera's view, and also when the face is
+  only partly in the picture (chin or forehead cut off by the edge, about a
+  sixth of the face or more): the eyes cannot be read reliably then. The amber
+  dot on the rail and the menu say so. It carries on half a second after your
+  whole face is back. If it pauses while you are sitting normally, tilt the
+  screen until your whole face is in view; `eyescroll --doctor` reports how
+  much of it the camera sees.
 - If it starts drifting (you shifted in your chair), press ⌥⇧R. If that is not
   enough, recalibrate with ⌥⇧C.
+- ⌥⇧E stops everything short of quitting: the camera goes off, the overlay
+  leaves the screen and only the menu-bar eye stays. Press it again, or open
+  Eyescroll again, to carry on where you were.
 
 Accuracy depends mostly on light: an evenly lit face and no bright window behind
 you. Glasses work unless they reflect the screen strongly.

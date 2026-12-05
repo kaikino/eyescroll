@@ -32,6 +32,7 @@ R_LOWER = (163, 144, 145, 153, 154)
 L_UPPER = (388, 387, 386, 385, 384)
 L_LOWER = (390, 373, 374, 380, 381)
 NOSE_BRIDGE = 168
+EYE_POINTS = (R_OUTER, R_INNER, L_INNER, L_OUTER) + R_IRIS + L_IRIS + R_UPPER + R_LOWER + L_UPPER + L_LOWER
 
 NUM_LANDMARKS = 478
 
@@ -72,6 +73,8 @@ AUX = (
     "blink",  # mean eyeBlink blendshape
     "aperture",  # lid opening in inter-ocular units
     "face_px",  # inter-ocular distance in pixels (for diagnostics)
+    "in_frame",  # share of the face mesh that lies inside the camera picture, 0..1
+    "eye_room",  # from the eyes to the nearest picture edge, in inter-ocular units
 )
 
 N_FEATURES = len(FEATURES)
@@ -194,6 +197,15 @@ def extract(landmarks: np.ndarray, blend: dict[str, float], matrix, width: int, 
     out[N_FEATURES + A["blink"]] = blink
     out[N_FEATURES + A["aperture"]] = lid_lo - lid_up
     out[N_FEATURES + A["face_px"]] = scale
+    # How much of the face the camera really sees. MediaPipe goes on reporting
+    # a whole mesh while part of the face is outside the picture and guesses
+    # the rest, and the eye landmarks get worse with every bit it has to guess.
+    xy = landmarks[:, :2]
+    inside = (xy[:, 0] >= 0.0) & (xy[:, 0] <= 1.0) & (xy[:, 1] >= 0.0) & (xy[:, 1] <= 1.0)
+    eyes = p[list(EYE_POINTS)]
+    room = min(eyes[:, 0].min(), width - eyes[:, 0].max(), eyes[:, 1].min(), height - eyes[:, 1].max())
+    out[N_FEATURES + A["in_frame"]] = float(inside.mean())
+    out[N_FEATURES + A["eye_room"]] = float(room) / scale
     if not np.all(np.isfinite(out)):
         return None
     return out

@@ -29,7 +29,7 @@ fi
 
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
-cp -R "$APP" "$STAGE/"
+cp -Rc "$APP" "$STAGE/"  # -c: an APFS clone, takes no extra disk space
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "Eyescroll $VERSION" -srcfolder "$STAGE" -ov -format UDZO -quiet "$DMG"
 

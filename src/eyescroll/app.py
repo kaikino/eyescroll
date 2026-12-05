@@ -33,9 +33,9 @@ from ApplicationServices import AXIsProcessTrusted
 from Foundation import NSDistributedNotificationCenter, NSObject, NSProcessInfo, NSRunLoop, NSRunLoopCommonModes, NSTimer
 
 from . import calibration as cal
-from . import config, hud, ui
+from . import config, hud, login, ui
 from . import features as ft
-from .gaze import Gaze, GazePipeline
+from .gaze import EDGE, NO_FACE, Gaze, GazePipeline
 from .hotkeys import HotKeys, parse
 from .model import GazeModel
 from .scroller import DEAD_ZONES, SPEEDS, ScrollController, ScrollEmitter
@@ -45,6 +45,10 @@ FULL = (0.0, 0.0, 1.0, 1.0)  # left, top, right, bottom of the whole screen
 MIN_PAGE = 0.5  # a "page" is never treated as shorter than half the screen
 ACCESSIBILITY_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
 CAMERA_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
+AWAY = {  # why scrolling is paused although the camera is fine
+    NO_FACE: "Paused - no face in view",
+    EDGE: "Paused - face partly outside the camera's view",
+}
 
 
 def log(*args) -> None:
@@ -88,6 +92,9 @@ class App(NSObject):
         self.worker_error = ""
         self.camera_denied = False
         self.awaiting_camera = False
+        self.stopped = False  # stopped by hand: camera off, nothing on screen, still in the menu bar
+        self._away_logged = ""
+        self.stopped_t = 0.0
         self.can_post = self.emitter.can_post() or bool(AXIsProcessTrusted())
         self.last_target = 0.0
         self.rect = FULL
@@ -108,6 +115,7 @@ class App(NSObject):
             ("recentre", self.recenter),
             ("calibrate", self.start_calibration),
             ("overlay", self.toggle_hud),
+            ("stop", self.toggle_stopped),
         ):
             spec = self.settings.keys.get(name, "")
             if not spec:
@@ -145,17 +153,14 @@ class App(NSObject):
         self.rail.set_visible(self.settings.show_hud, animate=False)
         self.build_menu()
 
-        # Timers must fire on time even though this app never comes to the front.
-        self._activity = NSProcessInfo.processInfo().beginActivityWithOptions_reason_(
-            0x00FFFFFF | 0xFF00000000, "eye tracking"  # user initiated | latency critical
-        )
+        self._activity = None  # see stay_awake
+        self.resting = False
 
         NSWorkspace.sharedWorkspace().notificationCenter().addObserver_selector_name_object_(
             self, "appActivated:", NSWorkspaceDidActivateApplicationNotification, None
         )
 
         # No reason to keep the camera on when nobody can be looking at the screen.
-        self.resting = False
         centre = NSWorkspace.sharedWorkspace().notificationCenter()
         centre.addObserver_selector_name_object_(self, "screenSlept:", NSWorkspaceScreensDidSleepNotification, None)
         centre.addObserver_selector_name_object_(self, "screenWoke:", NSWorkspaceScreensDidWakeNotification, None)
@@ -196,7 +201,13 @@ class App(NSObject):
         self._asked_access = False
         if not self.awaiting_camera:
             self.begin()
-        what = {"toggle": "on/off", "recentre": "re-centre", "calibrate": "calibrate", "overlay": "show/hide the overlay"}
+        what = {
+            "toggle": "on/off",
+            "recentre": "re-centre",
+            "calibrate": "calibrate",
+            "overlay": "show/hide the overlay",
+            "stop": "stop/start everything",
+        }
         keys = ", ".join(f"{combo.label} {what[name]}" for name, combo in self.keys.items())
         log(f"running - {keys}" if keys else "running - no shortcuts, use the menu-bar eye")
 
@@ -227,8 +238,11 @@ class App(NSObject):
 
     def applicationShouldHandleReopen_hasVisibleWindows_(self, _app, _visible):
         # Opened again while already running: there is no window to bring
-        # forward, so at least make sure the overlay is not hidden.
-        if not self.settings.show_hud:
+        # forward, so start it if it was stopped, and at least make sure the
+        # overlay is not hidden.
+        if self.stopped:
+            self.toggle_stopped()
+        elif not self.settings.show_hud:
             self.toggle_hud()
         return False
 
@@ -251,7 +265,22 @@ class App(NSObject):
         )
 
     @objc.python_method
+    def stay_awake(self, on: bool):
+        """While the camera is live, timers must fire on time even though this
+        app never comes to the front. The same claim keeps the Mac from going
+        to sleep by itself, so it is given back whenever the camera is off."""
+        info = NSProcessInfo.processInfo()
+        if on and self._activity is None:
+            self._activity = info.beginActivityWithOptions_reason_(
+                0x00FFFFFF | 0xFF00000000, "eye tracking"  # user initiated | latency critical
+            )
+        elif not on and self._activity is not None:
+            info.endActivity_(self._activity)
+            self._activity = None
+
+    @objc.python_method
     def start_tracker(self):
+        self.stay_awake(True)
         self.worker_error = ""
         self.source = TrackerSource(
             self.on_sample, self.on_info, self.on_worker_exit, camera=getattr(self, "camera", "auto")
@@ -259,7 +288,7 @@ class App(NSObject):
         self.source.start()
 
     def restartTracker_(self, _timer):
-        if self.resting:
+        if self.resting or self.stopped:
             return
         if self.source is None or self.source.proc is None or self.source.proc.poll() is not None:
             self.start_tracker()
@@ -271,24 +300,74 @@ class App(NSObject):
         return not asleep and not session.get("CGSSessionScreenIsLocked", False)
 
     def screenSlept_(self, _note):
-        if self.resting:
+        if self.resting or self.stopped:
             return
         self.resting = True
         if self.source:
             self.source.stop()
+        self.stay_awake(False)
         self.gaze = None
         self.controller.reset()
         log("screen asleep or locked - camera off")
 
     def screenWoke_(self, _note):
         # Waking to the lock screen does not count; the unlock notification follows.
-        if not self.resting or not self.screen_in_use():
+        if self.stopped or not self.resting or not self.screen_in_use():
             return
         self.resting = False
         with self.pipe_lock:
             self.pipeline.reset()
         self.start_tracker()
         log("screen back - camera on")
+
+    def toggleStopped_(self, _s):
+        self.toggle_stopped()
+
+    @objc.python_method
+    def toggle_stopped(self):
+        """Stop everything short of quitting - camera off, nothing on screen,
+        only the menu-bar eye and this shortcut left - or start again."""
+        if self.awaiting_camera:
+            NSBeep()  # macOS is still asking about the camera: that comes first
+            return
+        if not self.stopped:
+            if self.session is not None:
+                self.end_calibration()
+            if self.recentering:
+                with self.pipe_lock:
+                    self.recentering = False
+                self.overlay.show_centre(False)
+            self.stopped, self.stopped_t = True, time.monotonic()
+            self.resting = False
+            if self.source:
+                self.source.stop()
+            self.stay_awake(False)
+            self.gaze = None
+            self.controller.reset()
+            self.rail.set_visible(False)
+            key = self.key_label("stop")
+            log("stopped - camera off" + (f"; {key} starts it again" if key else ""))
+        else:
+            self.stopped = False
+            self.rail.set_visible(self.settings.show_hud)
+            if self.link is not None:
+                self.link.setPaused_(False)
+            if self.screen_in_use():
+                with self.pipe_lock:
+                    self.pipeline.reset()
+                self.start_tracker()
+            else:
+                self.resting = True
+            log("started again")
+        self.m_status.setTitle_(self.problem(time.monotonic()) or "Starting camera...")
+        self.refresh_menu()  # the menu says which it is straight away
+
+    @objc.python_method
+    def live(self) -> bool:
+        """False, with a beep, while stopped: nothing but starting works then."""
+        if self.stopped:
+            NSBeep()
+        return not self.stopped
 
     def applicationWillTerminate_(self, _note):
         if self.source:
@@ -322,8 +401,8 @@ class App(NSObject):
         self.m_camera = add("Allow camera access...", "openCamera:")
         menu.addItem_(NSMenuItem.separatorItem())
         self.m_enabled = add("Scroll with my eyes", "toggleEnabled:", "toggle")
-        add("Calibrate...", "calibrate:", "calibrate")
-        add("Re-centre (look at the dot)", "recentre:", "recentre")
+        m_calibrate = add("Calibrate...", "calibrate:", "calibrate")
+        m_recentre = add("Re-centre (look at the dot)", "recentre:", "recentre")
         menu.addItem_(NSMenuItem.separatorItem())
 
         self.m_speed = {}
@@ -347,9 +426,28 @@ class App(NSObject):
         self.m_hud = add("Show overlay", "toggleHud:", "overlay")
         self.m_gaze = add("Show gaze lens", "toggleGaze:")
         menu.addItem_(NSMenuItem.separatorItem())
+        self.m_login = None
+        if login.available():  # only Eyescroll.app: see login.py
+            self.m_login = add("Open at login", "toggleLogin:")
+            menu.addItem_(NSMenuItem.separatorItem())
+            menu.setDelegate_(self)
+        self.m_stop = add("Stop eyescroll", "toggleStopped:", "stop")
+        self.m_live = [self.m_enabled, m_calibrate, m_recentre, self.m_hud, self.m_gaze]  # no use while stopped
         add("Quit eyescroll", "quit:")
         self.item.setMenu_(menu)
         self.refresh_menu()
+
+    def menuNeedsUpdate_(self, _menu):
+        # Asked each time the menu opens: System Settings can change it too.
+        if self.m_login is not None:
+            self.m_login.setState_(1 if login.enabled() else 0)
+
+    def toggleLogin_(self, _s):
+        error = login.set_enabled(not login.enabled())
+        if error:
+            log("open at login:", error)
+            NSBeep()
+            login.open_settings()
 
     @objc.python_method
     def refresh_menu(self):
@@ -366,7 +464,11 @@ class App(NSObject):
         self.m_gaze.setState_(1 if s.show_gaze else 0)
         self.m_access.setHidden_(self.can_post)
         self.m_camera.setHidden_(not self.camera_denied)
-        working = s.enabled and self.model is not None and self.can_post and not self.worker_error
+        self.m_stop.setTitle_("Start eyescroll" if self.stopped else "Stop eyescroll")
+        for it in self.m_live:
+            it.setEnabled_(not self.stopped)
+        working = s.enabled and self.model is not None and self.can_post and not self.worker_error and not self.stopped
+        working = working and not self.away(time.monotonic())
         image = NSImage.imageWithSystemSymbolName_accessibilityDescription_(
             "eye" if working else "eye.slash", "eyescroll"
         )
@@ -388,6 +490,8 @@ class App(NSObject):
 
     @objc.python_method
     def toggle_enabled(self):
+        if not self.live():
+            return
         self.settings.enabled = not self.settings.enabled
         self.apply_settings()
 
@@ -424,6 +528,8 @@ class App(NSObject):
 
     @objc.python_method
     def toggle_hud(self):
+        if not self.live():
+            return
         self.settings.show_hud = not self.settings.show_hud
         self.rail.set_visible(self.settings.show_hud)
         self.apply_settings()
@@ -442,6 +548,9 @@ class App(NSObject):
     @objc.python_method
     def problem(self, now) -> str:
         """Why eye scrolling cannot work right now, or '' if it can."""
+        if self.stopped:
+            key = self.key_label("stop")
+            return f"Stopped - press {key} to start" if key else "Stopped - choose Start in this menu"
         if self.resting:
             return "Paused while the screen is off"
         if self.awaiting_camera:
@@ -455,7 +564,16 @@ class App(NSObject):
             return f"Not calibrated yet - press {key}" if key else "Not calibrated yet - choose Calibrate in the menu"
         if not self.can_post:
             return "Needs Accessibility access to scroll"
-        return ""
+        return self.away(now) if self.settings.enabled else ""
+
+    @objc.python_method
+    def away(self, now) -> str:
+        """Paused for want of a (whole) face - once that has lasted a moment,
+        so that a dropped frame does not flash a warning - or ''."""
+        g = self.gaze
+        if g is None or g.valid or now - self.pipeline.last_good_t < 1.0:
+            return ""
+        return AWAY.get(g.state, "")
 
     def openAccessibility_(self, _s):
         subprocess.Popen(["open", ACCESSIBILITY_URL])
@@ -483,9 +601,15 @@ class App(NSObject):
             if self.can_post:
                 log("Accessibility access granted - scrolling is live")
         g = self.gaze
+        away = self.away(now)
+        if self.stopped or self.resting:
+            self._away_logged = ""
+        elif away != self._away_logged:  # in the log too: "why did it not scroll just then?"
+            self._away_logged = away
+            log(away if away else "face back in view - carrying on")
         text = self.problem(now)
         if not text and (g is None or not g.valid):
-            text = f"No eyes in view  ·  {self.fps:.0f} fps"
+            text = self.away(now) or f"No eyes in view  ·  {self.fps:.0f} fps"
         elif not text:
             text = f"Tracking  ·  {self.fps:.0f} fps  ·  gaze at {min(max(g.y, 0), 1) * 100:.0f}% down"
         self.m_status.setTitle_(text)
@@ -517,6 +641,11 @@ class App(NSObject):
         log(self.worker_error)
         if code not in (3, 6):  # anything but "denied"/"broken install" may come back by itself
             self.performSelectorOnMainThread_withObject_waitUntilDone_("scheduleRestart:", None, False)
+        else:
+            self.performSelectorOnMainThread_withObject_waitUntilDone_("cameraGone:", None, False)
+
+    def cameraGone_(self, _obj):
+        self.stay_awake(False)  # no camera to wait for: let the Mac sleep as usual
 
     def scheduleRestart_(self, _obj):
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
@@ -561,6 +690,20 @@ class App(NSObject):
             self.last_target = now
 
         s = self.settings
+        if self.stopped:
+            # Let the overlay finish sliding away, then stop drawing altogether.
+            p = self.controller.p
+            self.overlay.update(dt, None, False)
+            self.rail.update(
+                dt,
+                hud.HudState(
+                    enabled=False, problem="", gaze=None, speed=0.0, paused=False,
+                    dead=(p.dead_top, p.dead_bottom), speed_name=s.speed, lens=False,
+                ),
+            )
+            if self.link is not None and now - self.stopped_t > 1.5:
+                self.link.setPaused_(True)
+            return
         g = self.gaze
         fresh = g is not None and g.valid and now - g.t < 0.5
         calibrating = self.session is not None
@@ -684,7 +827,7 @@ class App(NSObject):
     # ------------------------------------------------------------ calibration
     @objc.python_method
     def start_calibration(self):
-        if self.session is not None:
+        if self.session is not None or not self.live():
             return
         if self.recentering:
             self.finishRecentre_(None)
@@ -797,7 +940,7 @@ class App(NSObject):
     @objc.python_method
     def recenter(self):
         """One-point correction: look at the dot in the middle of the screen."""
-        if self.model is None or self.session is not None or self.recentering:
+        if self.model is None or self.session is not None or self.recentering or self.stopped:
             NSBeep()
             return
         with self.pipe_lock:

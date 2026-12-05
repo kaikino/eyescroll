@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from eyescroll import features as ft
-from eyescroll.gaze import BLINK, GazePipeline, OneEuro
+from eyescroll.gaze import BLINK, EDGE, NO_FACE, GazeParams, GazePipeline, OneEuro
 from eyescroll.model import CalibrationError, GazeModel, clean_fixation, fit
 from eyescroll.scroller import ScrollController, ScrollParams
 
@@ -47,6 +47,21 @@ def test_extract_geometry():
     rot = px @ np.array([[c, s], [-s, c]]) / (1920, 1080) + 0.5
     r = ft.extract(rot, {}, np.eye(4), 1920, 1080)
     assert r[ft.F["iris_y"]] == pytest.approx(b[ft.F["iris_y"]], rel=1e-3)
+
+
+def test_extract_measures_how_much_of_the_face_is_in_the_picture():
+    rng = np.random.default_rng(1)
+    lm = rng.uniform(0.3, 0.7, size=(ft.NUM_LANDMARKS, 2))
+    lm[ft.R_OUTER], lm[ft.L_OUTER] = (0.40, 0.50), (0.60, 0.50)  # eyes 200 px apart in a 1000 px picture
+    i, r = ft.N_FEATURES + ft.A["in_frame"], ft.N_FEATURES + ft.A["eye_room"]
+    a = ft.extract(lm, {}, np.eye(4), 1000, 1000)
+    eyes = lm[list(ft.EYE_POINTS)]
+    assert a[i] == 1.0
+    assert a[r] == pytest.approx(min(eyes.min(), 1 - eyes.max()) / 0.2, rel=1e-4)
+    low = lm + (0, 0.45)  # sink in the chair: the lower face slides out of the bottom of the picture
+    b = ft.extract(low, {}, np.eye(4), 1000, 1000)
+    assert b[i] == pytest.approx(np.mean(low[:, 1] <= 1.0)) and 0.2 < b[i] < 0.9
+    assert b[r] < 0  # some eye points are past the edge
 
 
 def test_fit_recovers_gaze(model):
@@ -191,6 +206,77 @@ def test_pipeline_goes_invalid_when_eyes_stay_closed_or_face_lost(model):
     assert out[35].valid and not out[-1].valid  # held briefly, then given up on
     out = run_pipeline(model, [(1.0, 0.5, 0.9, False), (1.5, None, None, False)])
     assert not out[-1].valid
+
+
+def test_pipeline_pauses_fast_when_the_face_goes_and_waits_for_it_to_settle(model):
+    # Frames 0-29 with a face, 30-59 without, then back. Entry n is what came out when frame n went in.
+    out = run_pipeline(model, [(1.0, 0.5, 0.9, False), (1.0, None, None, False), (1.5, 0.5, 0.9, False)])
+    assert out[31].valid  # two missing frames could still be a hiccup of the tracker...
+    assert not out[32].valid and out[32].state == NO_FACE  # ...the third says the face has gone
+    assert not out[70].valid and out[70].state == NO_FACE  # back in view for a third of a second: not yet
+    assert out[80].valid and out[80].state == "ok"
+    # Nothing measured in the last instants before the face went is passed on.
+    assert max(g.t for g in out[:60] if g.state == "ok") < 1.0 - 1.5 / 30
+    # A dropped frame or two is not a face leaving, at either of the camera's frame rates.
+    for fps in (30, 15):
+        out = run_pipeline(model, [(1.0, 0.5, 0.9, False), (2 / fps, None, None, False), (1.0, 0.5, 0.9, False)], fps=fps)
+        assert all(g.valid for g in out[10:])
+    # Three in a row pause it, but so short a gap does not earn the wait on the way back.
+    out = run_pipeline(model, [(1.0, 0.5, 0.9, False), (0.1, None, None, False), (1.0, 0.5, 0.9, False)])
+    assert not out[32].valid and out[36].valid and all(g.valid for g in out[36:])
+
+
+def test_pipeline_pauses_while_the_face_is_cut_off_by_the_picture_edge(model):
+    face, pipe, out = FakeFace(5), GazePipeline(model), []
+
+    def feed(seconds, in_frame, room=1.5):
+        for _ in range(int(seconds * 30)):
+            v = face.frame(0.5, 0.9)
+            v[ft.N_FEATURES + ft.A["in_frame"]] = in_frame
+            v[ft.N_FEATURES + ft.A["eye_room"]] = room
+            out.append(pipe.push(len(out) / 30, v))
+
+    feed(1.0, 1.0)
+    assert out[-1].valid
+    feed(1.0, 0.80)  # a fifth of the face below the picture
+    assert not out[-1].valid and out[-1].state == EDGE
+    feed(1.0, 0.87)  # better, but it has to come back by a margin
+    assert not out[-1].valid and out[-1].state == EDGE
+    feed(1.0, 0.95)
+    assert out[-1].valid and out[-1].state == "ok"
+    feed(0.3, 0.86)  # ...and once back, a little less is fine again: no flicker at the limit
+    assert out[-1].valid
+    feed(1.0, 1.0, room=0.1)  # eyes at the very edge: cut off, whatever the rest of the face does
+    assert not out[-1].valid and out[-1].state == EDGE
+    for _ in range(10):  # ...and then out of the picture altogether: the reason follows
+        out.append(pipe.push(len(out) / 30, None))
+    assert not out[-1].valid and out[-1].state == NO_FACE
+    # A recording from before framing was measured has no such columns: it is taken as in view.
+    old = GazePipeline(model)
+    seen = [old.push(i / 30, face.frame(0.5, 0.5)[: ft.N_FEATURES + 3]) for i in range(30)]
+    assert all(g.valid for g in seen[5:])
+
+
+def test_scrolling_stops_soon_after_the_face_leaves(model):
+    """Camera frames at 30 a second, the scroll loop at 120: looking at the
+    bottom, scrolling at speed, then the face is gone."""
+    face, pipe, ctrl = FakeFace(3), GazePipeline(model), ScrollController(ScrollParams())
+    gaze, after, stopped_at = None, 0, None
+    for k in range(int(4.0 * 120)):
+        t = k / 120
+        if k % 4 == 0:
+            gaze = pipe.push(t, face.frame(0.5, 0.95) if t < 2.0 else None)
+        xy = (gaze.x, gaze.y) if gaze is not None and gaze.valid else None
+        points = ctrl.update(t, 1 / 120, xy, True)
+        if t < 2.0:
+            speed = ctrl.v
+        else:
+            after += points
+            if stopped_at is None and ctrl.v == 0.0:
+                stopped_at = t - 2.0
+    assert speed > 500  # it really was scrolling
+    assert stopped_at is not None and stopped_at < 0.6, stopped_at
+    assert after < 0.2 * speed, (after, speed)  # coasts for less than a fifth of a second's worth
 
 
 def test_lowered_lids_that_stay_low_are_believed_again(model):
@@ -426,6 +512,7 @@ def test_settings_keep_shortcuts_sane(tmp_path, monkeypatch):
     keys = config.Settings.load().keys
     assert keys["toggle"] == "f6" and keys["overlay"] == ""  # changed, and switched off
     assert keys["calibrate"] == config.DEFAULT_KEYS["calibrate"]  # nonsense falls back
+    assert keys["stop"] == config.DEFAULT_KEYS["stop"]  # added since that file was written
     assert set(keys) == set(config.DEFAULT_KEYS)
 
 
@@ -444,6 +531,45 @@ def test_app_bundle_starts_itself_as_the_camera_worker(monkeypatch, capsys):
         eyescroll.main(["--tracker", "--help"])
     assert stop.value.code == 0
     assert "--fd" in capsys.readouterr().out
+
+
+def test_open_at_login_switch(capsys):
+    import eyescroll
+    from eyescroll import login
+
+    class Item:  # stands in for the macOS login item
+        def __init__(self, status=0, refuse=False, approval=False):
+            self.state, self.refuse, self.approval, self.calls = status, refuse, approval, []
+
+        def status(self):
+            return self.state
+
+        def registerAndReturnError_(self, _):
+            self.calls.append("register")
+            if not self.refuse:
+                self.state = login.NEEDS_APPROVAL if self.approval else login.ENABLED
+            return not self.refuse, None
+
+        def unregisterAndReturnError_(self, _):
+            self.calls.append("unregister")
+            self.state = 0
+            return True, None
+
+    item = Item()
+    assert not login.enabled(item)
+    assert login.set_enabled(True, item) == "" and login.enabled(item)
+    assert login.set_enabled(True, item) == ""  # already on: macOS is not asked twice
+    assert login.set_enabled(False, item) == "" and not login.enabled(item)
+    assert login.set_enabled(False, item) == ""
+    assert item.calls == ["register", "unregister"]
+    assert login.set_enabled(True, Item(refuse=True)) == "macOS refused"
+    assert "Login Items" in login.set_enabled(True, Item(approval=True))
+
+    # A copy run from a terminal is not an app macOS could open: say so, change nothing.
+    assert not login.available() and not login.enabled()
+    assert eyescroll.main(["--open-at-login", "on"]) == 1
+    assert "only Eyescroll.app" in capsys.readouterr().err
+    assert eyescroll.main(["--open-at-login", "status"]) == 1
 
 
 # --- hotkeys (macOS only) -----------------------------------------------------

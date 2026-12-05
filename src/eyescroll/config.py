@@ -36,6 +36,7 @@ DEFAULT_KEYS = {
     "recentre": "option+shift+r",
     "calibrate": "option+shift+c",
     "overlay": "option+shift+g",  # show / hide the glass rail
+    "stop": "option+shift+e",  # stop the whole app (camera off, nothing on screen) / start it again
 }
 
 

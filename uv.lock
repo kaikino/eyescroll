@@ -94,7 +94,7 @@ wheels = [
 
 [[package]]
 name = "eyescroll"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "mediapipe" },
@@ -103,6 +103,7 @@ dependencies = [
     { name = "pyobjc-framework-avfoundation" },
     { name = "pyobjc-framework-cocoa" },
     { name = "pyobjc-framework-quartz" },
+    { name = "pyobjc-framework-servicemanagement" },
 ]
 
 [package.dev-dependencies]
@@ -121,6 +122,7 @@ requires-dist = [
     { name = "pyobjc-framework-avfoundation", specifier = ">=13.1" },
     { name = "pyobjc-framework-cocoa", specifier = ">=13.1" },
     { name = "pyobjc-framework-quartz", specifier = ">=13.1" },
+    { name = "pyobjc-framework-servicemanagement", specifier = ">=13.1" },
 ]
 
 [package.metadata.requires-dev]
@@ -496,6 +498,19 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/76/07/8593e98a622f08b80b0d7622d1598be25ccdb506fce1bb38f5d46a2e6aec/pyobjc_framework_quartz-13.1.tar.gz", hash = "sha256:08ac31f4193e8f433cadc53d4e3681cc39021c5846de75424a317e51d20885b1", size = 3396157, upload-time = "2026-11-24T20:26:22.141Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a5/14/465bf0460f8f82d36d4dffe0abea6de9f95d0e2088fc6a6cc0345bae2336/pyobjc_framework_quartz-13.1-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:c7806ed9f79778b2668c79ce8dc1bc540bfc1de0f77a143eea289dcc078ffb77", size = 212534, upload-time = "2026-11-24T20:21:51.794Z" },
+]
+
+[[package]]
+name = "pyobjc-framework-servicemanagement"
+version = "13.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyobjc-core" },
+    { name = "pyobjc-framework-cocoa" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/72/6a/c8a1f660586bef3d16659ecb074561376575ca2aa54823d15738accabbbb/pyobjc_framework_servicemanagement-13.1.tar.gz", hash = "sha256:b5e6faaecf5a01a03d2eac2e256b4a7c5e9462d9dc4bd6b7169014b6129d1813", size = 15522, upload-time = "2026-11-24T20:26:34.544Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/43/e2/f3688297228e3d85b4223b40ab5ae628db10334d2da6397965c59ae58ac1/pyobjc_framework_servicemanagement-13.1-py2.py3-none-any.whl", hash = "sha256:6391dfc1199093782d8de0b1195221de10db7e142ee5a7c24b03a39d3af735c7", size = 5396, upload-time = "2026-11-24T20:23:00.022Z" },
 ]
 
 [[package]]

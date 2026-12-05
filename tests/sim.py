@@ -45,6 +45,8 @@ class FakeFace:
         v[ft.N_FEATURES + ft.A["blink"]] = blink_score
         v[ft.N_FEATURES + ft.A["aperture"]] = aperture
         v[ft.N_FEATURES + ft.A["face_px"]] = 275
+        v[ft.N_FEATURES + ft.A["in_frame"]] = 1.0  # the whole face in the picture, eyes well inside
+        v[ft.N_FEATURES + ft.A["eye_room"]] = 1.5
         return v
 
 

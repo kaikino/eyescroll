@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 
 def doctor(camera: str) -> int:
@@ -72,8 +72,34 @@ def doctor(camera: str) -> int:
         f"{1 / np.median(np.diff(t)):.0f} fps, {np.median([r[1] for r in rows]) * 1000:.0f} ms per frame"
     )
     print(f"  eyes are {face_px:.0f} px apart in the image" + ("  (small: sit closer for better accuracy)" if face_px < 150 else ""))
+    in_frame = float(np.median(v[:, ft.N_FEATURES + ft.A["in_frame"]]))
+    room = float(np.median(v[:, ft.N_FEATURES + ft.A["eye_room"]]))
+    if in_frame < 0.9 or room < 0.35:
+        ok = False
+        print(
+            f"  only {in_frame * 100:.0f}% of your face is inside the picture: eyescroll pauses while it is cut off.\n"
+            "  Tilt the screen or sit so that your whole face is in the camera's view."
+        )
+    else:
+        print("  your whole face is in the picture")
     print("All good." if ok else "Fix the items above, then run eyescroll.")
     return 0 if ok else 1
+
+
+def open_at_login(choice: str) -> int:
+    """Switch opening at login on or off, or say which it is."""
+    from . import login
+
+    if choice != "status":
+        error = login.set_enabled(choice == "on")
+        if error:
+            print(f"Open at login: could not switch it {choice}: {error}", file=sys.stderr)
+            return 1
+    if not login.available():
+        print("Open at login: only Eyescroll.app can do that, not a copy run from a terminal")
+        return 1
+    print(f"Open at login: {'on' if login.enabled() else 'off'}")
+    return 0
 
 
 def main(argv=None) -> int:
@@ -89,8 +115,15 @@ def main(argv=None) -> int:
     ap.add_argument("--calibrate", action="store_true", help="run calibration at start even if one is saved")
     ap.add_argument("--camera", default="auto", help="camera index (default: the built-in camera)")
     ap.add_argument("--doctor", action="store_true", help="check permissions and the camera, then exit")
+    ap.add_argument(
+        "--open-at-login",
+        choices=("on", "off", "status"),
+        help="have Eyescroll.app open when you log in (the menu has the same switch), then exit",
+    )
     ap.add_argument("--version", action="version", version=__version__)
     args = ap.parse_args(argv)
+    if args.open_at_login:
+        return open_at_login(args.open_at_login)
     if args.doctor:
         return doctor(args.camera)
     from .app import run
