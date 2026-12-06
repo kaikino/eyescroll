@@ -7,6 +7,12 @@ any app, on whatever window is under the mouse pointer.
 It uses the MacBook's built-in camera. Everything runs on the Mac; no image is
 stored or sent anywhere.
 
+https://github.com/user-attachments/assets/ed033ae6-5e44-4137-b98c-c6758bc969ce
+
+Reading a PDF in Preview without touching the mouse or keyboard. The faint ring
+is where Eyescroll thinks the eyes are (the optional gaze lens), and the rail at
+the right edge shows the gaze height.
+
 ## Install
 
 Needs a Mac with Apple silicon and macOS 15 or later.
